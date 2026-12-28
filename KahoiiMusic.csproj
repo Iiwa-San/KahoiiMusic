@@ -226,7 +226,7 @@
     <None Include="yt-dlp.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Include="..\kahoii_core\target\release\kahoii_core.dll" Condition="Exists('..\kahoii_core\target\release\kahoii_core.dll')">
+    <None Include="kahoii_core\target\release\kahoii_core.dll" Condition="Exists('kahoii_core\target\release\kahoii_core.dll')">
       <Link>kahoii_core.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
