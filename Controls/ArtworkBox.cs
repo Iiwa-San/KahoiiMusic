@@ -26,6 +26,60 @@ namespace KahoiiMusic.Controls
         private ToolStripMenuItem _miVinyl;
         private ToolStripMenuItem _miCard;
         private ToolTip _toolTip;
+        private readonly float[] _spectrum = new float[32];
+        private readonly float[] _spectrumPeaks = new float[32];
+        private bool _visualizerEnabled = true;
+        private bool _hasSpectrumEnergy = false;
+        private Color _visAccent = Color.FromArgb(255, 45, 120);
+        private Color _visSecondary = Color.FromArgb(168, 85, 247);
+
+        public void SetVisualizerTheme(Color accent, Color secondary)
+        {
+            _visAccent = accent;
+            _visSecondary = secondary;
+            Invalidate();
+        }
+
+        public void SetVisualizerEnabled(bool enabled)
+        {
+            if (_visualizerEnabled != enabled)
+            {
+                _visualizerEnabled = enabled;
+                if (!enabled)
+                {
+                    Array.Clear(_spectrum, 0, _spectrum.Length);
+                    Array.Clear(_spectrumPeaks, 0, _spectrumPeaks.Length);
+                    _hasSpectrumEnergy = false;
+                }
+                Invalidate();
+            }
+        }
+
+        public void UpdateSpectrum(float[] values)
+        {
+            if (!_visualizerEnabled) return;
+            bool anyEnergy = false;
+            int n = Math.Min(_spectrum.Length, values != null ? values.Length : 0);
+            for (int i = 0; i < _spectrum.Length; i++)
+            {
+                float target = (i < n) ? Math.Max(0f, Math.Min(1f, values[i])) : 0f;
+                float next = target > _spectrum[i]
+                    ? _spectrum[i] * 0.35f + target * 0.65f
+                    : _spectrum[i] * 0.78f + target * 0.22f;
+                if (next < 0.004f) next = 0f;
+                _spectrum[i] = next;
+
+                if (next >= _spectrumPeaks[i]) _spectrumPeaks[i] = next;
+                else _spectrumPeaks[i] = Math.Max(0f, _spectrumPeaks[i] - 0.015f);
+
+                if (next > 0.004f || _spectrumPeaks[i] > 0.004f) anyEnergy = true;
+            }
+            if (anyEnergy || _hasSpectrumEnergy)
+            {
+                _hasSpectrumEnergy = anyEnergy;
+                Invalidate();
+            }
+        }
 
         public bool EnableModeToggleOnClick { get; set; } = true;
         public bool ShowBottomTimeText { get; set; } = true;
@@ -844,6 +898,11 @@ namespace KahoiiMusic.Controls
                         }
                     }
 
+                    if (_visualizerEnabled && _hasSpectrumEnergy)
+                    {
+                        DrawSpectrumBars(g, cardX, cardY, cardW, cardH);
+                    }
+
                     g.Clip = oldClip;
                     g.Restore(state);
                 }
@@ -876,6 +935,48 @@ namespace KahoiiMusic.Controls
                 using (Pen borderPen = new Pen(borderBrush, 1.2f))
                 {
                     g.DrawPath(borderPen, cardPath);
+                }
+            }
+        }
+
+        private void DrawSpectrumBars(Graphics g, int cardX, int cardY, int cardW, int cardH)
+        {
+            int count = _spectrum.Length;
+            int padX = 12;
+            int availW = Math.Max(40, cardW - padX * 2);
+            float step = (float)availW / count;
+            float barW = Math.Max(2f, step * 0.58f);
+            float baseY = UseWebAppOverlay ? (cardY + cardH * 0.69f) : (cardY + cardH - 6f);
+            float maxH = Math.Max(24f, cardH * (UseWebAppOverlay ? 0.24f : 0.30f));
+
+            using (LinearGradientBrush barBrush = new LinearGradientBrush(
+                new PointF(0, baseY - maxH),
+                new PointF(0, baseY + 1f),
+                Color.FromArgb(205, _visSecondary),
+                Color.FromArgb(145, _visAccent)))
+            using (SolidBrush peakBrush = new SolidBrush(Color.FromArgb(220, 255, 255, 255)))
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    float val = _spectrum[i];
+                    float pk = _spectrumPeaks[i];
+                    if (val <= 0.004f && pk <= 0.004f) continue;
+
+                    float x = cardX + padX + i * step + (step - barW) * 0.5f;
+                    float h = Math.Max(2f, val * maxH);
+                    float y = baseY - h;
+
+                    Rectangle barRect = new Rectangle((int)Math.Round(x), (int)Math.Round(y), Math.Max(2, (int)Math.Round(barW)), Math.Max(2, (int)Math.Round(h)));
+                    using (GraphicsPath bp = CreateRoundedRectanglePath(barRect, Math.Min(barW * 0.5f, 2.5f)))
+                    {
+                        g.FillPath(barBrush, bp);
+                    }
+
+                    if (pk > val + 0.03f)
+                    {
+                        float py = baseY - pk * maxH - 2f;
+                        g.FillRectangle(peakBrush, x, py, barW, 1.5f);
+                    }
                 }
             }
         }

@@ -13,6 +13,8 @@ namespace KahoiiMusic.Services
         [DllImport("kernel32.dll")]
         private static extern bool SetProcessWorkingSetSize(IntPtr proc, int min, int max);
 
+        public static bool Enabled { get; set; } = false;
+
         /// <summary>
         /// Delegate to check whether background downloading or preloading is actively in progress.
         /// Protects physical RAM pages from being purged during active disk-heavy downloads.
@@ -25,6 +27,7 @@ namespace KahoiiMusic.Services
         /// </summary>
         public static void TrimMemoryLight()
         {
+            if (!Enabled) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
@@ -42,6 +45,7 @@ namespace KahoiiMusic.Services
         /// </summary>
         public static void TrimMemoryAggressive()
         {
+            if (!Enabled) return;
             try
             {
                 // CRITICAL PROTECTION: While background downloads are writing to disk,
@@ -71,6 +75,7 @@ namespace KahoiiMusic.Services
         /// </summary>
         public static void TrimMemoryAsync(int delayMs = 500, bool aggressive = false)
         {
+            if (!Enabled) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 if (delayMs > 0)

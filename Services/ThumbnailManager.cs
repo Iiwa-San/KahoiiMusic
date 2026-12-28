@@ -11,10 +11,10 @@ namespace KahoiiMusic.Services
 {
     public static class ThumbnailManager
     {
-        private const int ThumbSize = 48;
-        private const int MaxMemoryCache = 45; // Strict LRU limit: 45 * ~9KB = ~400KB RAM
-        private const int CardThumbSize = 220;
-        private const int MaxCardCache = 48;
+        private const int ThumbSize = 56;
+        private const int MaxMemoryCache = 1500;
+        private const int CardThumbSize = 240;
+        private const int MaxCardCache = 1000;
         private static readonly object _lock = new object();
         private static readonly Dictionary<string, Bitmap> _memCache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
         private static readonly LinkedList<string> _lruOrder = new LinkedList<string>();
@@ -27,6 +27,12 @@ namespace KahoiiMusic.Services
         static ThumbnailManager()
         {
             AppPaths.EnsureDirectoriesExist();
+            try
+            {
+                ServicePointManager.DefaultConnectionLimit = 32;
+                ServicePointManager.Expect100Continue = false;
+            }
+            catch { }
         }
 
         public static Bitmap GetThumbnail(string videoId)
@@ -97,15 +103,41 @@ namespace KahoiiMusic.Services
                 Bitmap result = null;
                 try
                 {
-                    using (WebClient wc = new WebClient())
+                    string safeName = key.Replace("/", "_").Replace("\\", "_").Replace(":", "_").Replace("?", "_").Replace("&", "_").Replace("=", "_");
+                    if (safeName.Length > 64) safeName = safeName.GetHashCode().ToString("x8");
+                    string cardDiskFile = Path.Combine(AppPaths.TempThumbDir, "card_" + safeName + ".jpg");
+
+                    if (File.Exists(cardDiskFile))
                     {
-                        byte[] data = wc.DownloadData(url);
-                        if (data != null && data.Length > 200)
+                        try
                         {
-                            using (MemoryStream ms = new MemoryStream(data))
-                            using (Image img = Image.FromStream(ms))
+                            using (FileStream fs = new FileStream(cardDiskFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                            using (Image img = Image.FromStream(fs))
                             {
                                 result = ResizeToMicro(img, CardThumbSize, CardThumbSize);
+                            }
+                        }
+                        catch { result = null; }
+                    }
+
+                    if (result == null)
+                    {
+                        using (WebClient wc = new WebClient())
+                        {
+                            byte[] data = wc.DownloadData(url);
+                            if (data != null && data.Length > 200)
+                            {
+                                using (MemoryStream ms = new MemoryStream(data))
+                                using (Image img = Image.FromStream(ms))
+                                {
+                                    result = ResizeToMicro(img, CardThumbSize, CardThumbSize);
+                                }
+                                try
+                                {
+                                    if (!File.Exists(cardDiskFile))
+                                        File.WriteAllBytes(cardDiskFile, data);
+                                }
+                                catch { }
                             }
                         }
                     }

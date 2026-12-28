@@ -6,6 +6,7 @@ publish/*
 !publish/Installer/
 !publish/Installer/*.exe
 !publish/KahoiiMusic.exe
+!publish/kahoii_core.dll
 *.user
 *.suo
 

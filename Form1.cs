@@ -55,7 +55,12 @@ namespace KahoiiMusic
         public AudioPlayerService AudioPlayer => _audioPlayer;
         private Controls.PlaylistPopup playlistPopup;
         private AccountForm accountPopup;
-        private System.Windows.Forms.Timer _ramTimer;
+        private readonly float[] _spectrumBuf = new float[32];
+        private MiniPlayerForm _miniPlayer;
+        private Controls.TranslucentPillButton _btnEq;
+        private Controls.TranslucentPillButton _btnMiniPlayer;
+        private Controls.TranslucentPillButton _btnYtmRadio;
+        private Controls.TranslucentPillButton _btnYtmSync;
         private NotifyIcon _trayIcon;
         private ContextMenuStrip _trayMenu;
         private ToolStripMenuItem _trayItemLoop;
@@ -134,6 +139,7 @@ namespace KahoiiMusic
             LoadAppLogo();
 
             _audioPlayer = new AudioPlayerService();
+            MemoryOptimizer.Enabled = false;
             MemoryOptimizer.IsDownloadActive = () =>
             {
                 bool playerDownloading = _audioPlayer != null && _audioPlayer.IsDownloadingOrPreloading;
@@ -141,6 +147,7 @@ namespace KahoiiMusic
                 return playerDownloading || savingOffline;
             };
 
+            InitializeEnhancedFeatureControls();
             SetupEvents();
             InitializeTrayIcon();
             StartSingleInstanceIpcServer();
@@ -708,23 +715,27 @@ namespace KahoiiMusic
                 else UpdateUserButtonAppearance();
             };
 
-            // Periodic lightweight memory trimming timer (every 30s) running on threadpool to avoid any animation hitch
-            _ramTimer = new Timer();
-            _ramTimer.Interval = 30000;
-            _ramTimer.Tick += (s, e) =>
+            // RAM throttling disabled for maximum UI & audio speed (MemoryOptimizer.Enabled = false).
+            var initFx = AudioEffectsService.GetConfig();
+            artworkBox.SetVisualizerEnabled(initFx.VisualizerEnabled);
+            AudioEffectsService.EffectsChanged += (s, e) =>
             {
-                bool isBackground = WindowState == FormWindowState.Minimized || !Visible;
-                bool isDownloading = MemoryOptimizer.IsDownloadActive != null && MemoryOptimizer.IsDownloadActive();
-                if (isBackground && !isDownloading)
-                {
-                    MemoryOptimizer.TrimMemory(true);
-                }
-                else
-                {
-                    MemoryOptimizer.TrimMemory(false);
-                }
+                var fx = AudioEffectsService.GetConfig();
+                artworkBox?.SetVisualizerEnabled(fx.VisualizerEnabled);
             };
-            _ramTimer.Start();
+            var initYtm = YtmSyncService.GetStatus();
+            UpdateYtmSyncButtonAppearance(initYtm);
+            YtmSyncService.StatusChanged += (s, st) => UpdateYtmSyncButtonAppearance(st);
+            YtmSyncService.LibrarySynced += (s, e) =>
+            {
+                try
+                {
+                    _sideMenuPanel?.RefreshData();
+                    btnFavorite?.RefreshState();
+                    _ = _centerDiscoveryPanel?.LoadDiscoveryAsync(true);
+                }
+                catch { }
+            };
 
             // Audio Player Events
             _audioPlayer.StatusMessageChanged += AudioPlayer_StatusMessageChanged;
@@ -783,6 +794,7 @@ namespace KahoiiMusic
                 };
                 if (btnQuickDownload != null) btnQuickDownload.SetCurrentTrack(loadedItem);
                 if (btnFavorite != null) btnFavorite.SetCurrentTrack(loadedItem);
+                _miniPlayer?.UpdateTrackInfo(marqueeTitle.Text, marqueeAuthor.Text, artworkBox.Image);
 
                 if (lyricsPanel != null && args.Duration > TimeSpan.Zero)
                 {
@@ -1025,8 +1037,8 @@ namespace KahoiiMusic
             btnVolume.Volume = _audioPlayer.Volume;
             btnLoop.IsLooping = _audioPlayer.IsLooping;
 
-            // Timer for updating track progress during audio playback (30 FPS for smooth sync)
-            playbackTimer.Interval = 33;
+            // Timer for updating track progress & 60 FPS FFT audio visualizer
+            playbackTimer.Interval = 16;
             playbackTimer.Tick += PlaybackTimer_Tick;
 
             // TrackBar Seek & Preview
@@ -2008,6 +2020,25 @@ namespace KahoiiMusic
                     }
                     lyricsPanel.CurrentPosition = _audioPlayer.Position;
                 }
+
+                if (_audioPlayer.IsPlaying && (Visible || (_miniPlayer != null && _miniPlayer.Visible)))
+                {
+                    AudioEffectsService.ReadSpectrum(_spectrumBuf);
+                    artworkBox.UpdateSpectrum(_spectrumBuf);
+                    _miniPlayer?.UpdateSpectrum(_spectrumBuf);
+                }
+                else if (!_audioPlayer.IsPlaying)
+                {
+                    Array.Clear(_spectrumBuf, 0, _spectrumBuf.Length);
+                    artworkBox.UpdateSpectrum(_spectrumBuf);
+                    _miniPlayer?.UpdateSpectrum(_spectrumBuf);
+                }
+            }
+            else
+            {
+                Array.Clear(_spectrumBuf, 0, _spectrumBuf.Length);
+                artworkBox.UpdateSpectrum(_spectrumBuf);
+                _miniPlayer?.UpdateSpectrum(_spectrumBuf);
             }
         }
 
@@ -2440,11 +2471,6 @@ namespace KahoiiMusic
             }
             _trayItemLoop = null;
 
-            if (_ramTimer != null)
-            {
-                try { _ramTimer.Stop(); _ramTimer.Dispose(); } catch { }
-                _ramTimer = null;
-            }
             if (_lyricsSlideTimer != null)
             {
                 try { _lyricsSlideTimer.Stop(); _lyricsSlideTimer.Dispose(); } catch { }
@@ -2526,6 +2552,7 @@ namespace KahoiiMusic
 
         private void ArtworkBox_ArtworkChanged(object sender, Image image)
         {
+            _miniPlayer?.UpdateTrackInfo(marqueeTitle.Text, marqueeAuthor.Text, image);
             if (image == null)
             {
                 TransitionToTheme(ColorExtractorService.GetDefaultTheme());
@@ -2663,6 +2690,23 @@ namespace KahoiiMusic
             _searchDropdown?.SetTheme(_currentPalette);
             _collectionPickerPopup?.SetTheme(_currentPalette);
             thumbnailActionPopup?.SetTheme(_currentPalette);
+            artworkBox?.SetVisualizerTheme(_currentPalette.AccentColor, _currentPalette.SecondaryAccentColor);
+            _miniPlayer?.SetTheme(_currentPalette);
+            if (_btnEq != null)
+            {
+                _btnEq.PillBorderColor = Color.FromArgb(140, _currentPalette.AccentColor);
+                _btnEq.Invalidate();
+            }
+            if (_btnYtmRadio != null)
+            {
+                _btnYtmRadio.PillBorderColor = Color.FromArgb(140, _currentPalette.SecondaryAccentColor);
+                _btnYtmRadio.Invalidate();
+            }
+            if (_btnMiniPlayer != null)
+            {
+                _btnMiniPlayer.PillBorderColor = Color.FromArgb(140, _currentPalette.AccentColor);
+                _btnMiniPlayer.Invalidate();
+            }
 
             // Buttons theme gradient
             btnPlayPause.ThemeGradientTop = _currentPalette.ButtonGradientTop;
@@ -2797,11 +2841,22 @@ namespace KahoiiMusic
                 trayItemTimer.DropDownItems.Add(new ToolStripSeparator());
                 addTrayTimer("T\u1eaft h\u1eb9n gi\u1edd", KahoiiMusic.Services.SleepTimerOption.Off);
 
+                var itemMiniPlayer = new ToolStripMenuItem("Mini-Player nổi");
+                itemMiniPlayer.Click += (s, e) => RestoreOrToggleMiniPlayer();
+                var itemEqDsp = new ToolStripMenuItem("Equalizer & Âm thanh (DSP)...");
+                itemEqDsp.Click += (s, e) => OpenAudioEffectsDialog();
+                var itemYtmSync = new ToolStripMenuItem("Đồng bộ YouTube Music...");
+                itemYtmSync.Click += (s, e) => OpenYtmConnectDialog();
+
                 var itemCheckUpdate = new ToolStripMenuItem("Kiểm tra bản cập nhật...");
                 itemCheckUpdate.Click += async (s, e) => await CheckForAppUpdatesAsync(manual: true);
 
                 _trayMenu.Items.Add(_trayItemLoop);
                 _trayMenu.Items.Add(trayItemTimer);
+                _trayMenu.Items.Add(new ToolStripSeparator());
+                _trayMenu.Items.Add(itemMiniPlayer);
+                _trayMenu.Items.Add(itemEqDsp);
+                _trayMenu.Items.Add(itemYtmSync);
                 _trayMenu.Items.Add(new ToolStripSeparator());
                 _trayMenu.Items.Add(itemCheckUpdate);
                 _trayMenu.Items.Add(new ToolStripSeparator());
@@ -2931,10 +2986,6 @@ namespace KahoiiMusic
 
             this.Hide();
             WindowState = FormWindowState.Minimized;
-
-            // Immediately flush RAM to minimal working set
-            MemoryOptimizer.TrimMemory(true);
-            MemoryOptimizer.TrimMemoryAsync(50, true);
         }
 
         public void RestoreFromTray()
@@ -3944,6 +3995,38 @@ namespace KahoiiMusic
                 _audioPlayer?.NotifyDeviceChanged();
             }
 
+            if (m.Msg == 0x0319) // WM_APPCOMMAND fallback for global/media hardware keys
+            {
+                int cmd = (int)((m.LParam.ToInt64() >> 16) & 0x0FFF);
+                switch (cmd)
+                {
+                    case 14: // APPCOMMAND_MEDIA_PLAY_PAUSE
+                        _audioPlayer?.TogglePlayPause();
+                        m.Result = (IntPtr)1;
+                        return;
+                    case 46: // APPCOMMAND_MEDIA_PLAY
+                        _audioPlayer?.Play();
+                        m.Result = (IntPtr)1;
+                        return;
+                    case 47: // APPCOMMAND_MEDIA_PAUSE
+                        _audioPlayer?.Pause();
+                        m.Result = (IntPtr)1;
+                        return;
+                    case 11: // APPCOMMAND_MEDIA_NEXTTRACK
+                        _audioPlayer?.PlayNext();
+                        m.Result = (IntPtr)1;
+                        return;
+                    case 12: // APPCOMMAND_MEDIA_PREVIOUSTRACK
+                        _audioPlayer?.PlayPrevious();
+                        m.Result = (IntPtr)1;
+                        return;
+                    case 13: // APPCOMMAND_MEDIA_STOP
+                        _audioPlayer?.StopAndClear();
+                        m.Result = (IntPtr)1;
+                        return;
+                }
+            }
+
             if (m.Msg == WM_EXITSIZEMOVE)
             {
                 ApplyResponsiveLayout();
@@ -4271,8 +4354,17 @@ namespace KahoiiMusic
             btnUser.Location = new Point(userRightLimit - btnUser.Width, (topBarH - btnUser.Height) / 2);
             btnUser.BringToFront();
 
+            if (_btnYtmSync != null)
+            {
+                if (_btnYtmSync.Parent != panelTopBar) panelTopBar.Controls.Add(_btnYtmSync);
+                _btnYtmSync.Size = new Size(58, 28);
+                _btnYtmSync.Location = new Point(btnUser.Left - _btnYtmSync.Width - 8, (topBarH - _btnYtmSync.Height) / 2);
+                _btnYtmSync.Visible = true;
+                _btnYtmSync.BringToFront();
+            }
+
             int searchLeftLimit = 0;
-            int searchRightLimit = btnUser.Left - 12;
+            int searchRightLimit = (_btnYtmSync != null && _btnYtmSync.Visible ? _btnYtmSync.Left : btnUser.Left) - 10;
 
             if (showMenuButton)
             {
@@ -4414,6 +4506,9 @@ namespace KahoiiMusic
             if (btnNext.Parent != artworkBox) artworkBox.Controls.Add(btnNext);
             if (btnTimer != null && btnTimer.Parent != artworkBox) artworkBox.Controls.Add(btnTimer);
             if (btnVolume.Parent != artworkBox) artworkBox.Controls.Add(btnVolume);
+            if (_btnEq != null && _btnEq.Parent != artworkBox) artworkBox.Controls.Add(_btnEq);
+            if (_btnYtmRadio != null && _btnYtmRadio.Parent != artworkBox) artworkBox.Controls.Add(_btnYtmRadio);
+            if (_btnMiniPlayer != null && _btnMiniPlayer.Parent != artworkBox) artworkBox.Controls.Add(_btnMiniPlayer);
 
             // Artwork styling for Maximized template
             artworkBox.EnableModeToggleOnClick = false;
@@ -4585,6 +4680,36 @@ namespace KahoiiMusic
                 btnVolume.HoverColor = (_currentPalette != null) ? ColorExtractorService.Lerp(_currentPalette.AccentColor, Color.White, 0.4f) : Color.FromArgb(255, 75, 175);
                 btnVolume.Visible = true;
                 btnVolume.BringToFront();
+
+                // 4b. Pro controls row inside artworkBox top bar: [EQ] [Mix] [Mini]
+                int topToolX = hasSideMenuColumn ? (btnVolume.Right + 6) : ((btnThumbnailMenu != null ? btnThumbnailMenu.Right : 34) + 6);
+                int topToolY = 10;
+                if (_btnEq != null)
+                {
+                    _btnEq.Size = new Size(32, 24);
+                    _btnEq.Location = new Point(topToolX, topToolY);
+                    _btnEq.Visible = true;
+                    _btnEq.BringToFront();
+                    topToolX = _btnEq.Right + 4;
+                }
+                if (_btnYtmRadio != null)
+                {
+                    _btnYtmRadio.Size = new Size(34, 24);
+                    _btnYtmRadio.Location = new Point(topToolX, topToolY);
+                    _btnYtmRadio.Visible = (topToolX + 34 <= artW - favSize - 28);
+                    if (_btnYtmRadio.Visible)
+                    {
+                        _btnYtmRadio.BringToFront();
+                        topToolX = _btnYtmRadio.Right + 4;
+                    }
+                }
+                if (_btnMiniPlayer != null)
+                {
+                    _btnMiniPlayer.Size = new Size(26, 24);
+                    _btnMiniPlayer.Location = new Point(topToolX, topToolY);
+                    _btnMiniPlayer.Visible = (topToolX + 26 <= artW - favSize - 2);
+                    if (_btnMiniPlayer.Visible) _btnMiniPlayer.BringToFront();
+                }
 
                 // 5. Playback control buttons under trackbar inside thumbnail:
                 // [Loop] [Previous] [Play/Pause] [Next] [Timer]
@@ -5136,6 +5261,125 @@ namespace KahoiiMusic
         {
             if (_userToolTip != null) _userToolTip.RemoveAll();
             btnUser.Invalidate();
+        }
+
+        private void InitializeEnhancedFeatureControls()
+        {
+            _btnYtmSync = new Controls.TranslucentPillButton
+            {
+                Text = "YTM",
+                Size = new Size(58, 28),
+                Font = new Font("Segoe UI", 8.2f, FontStyle.Bold),
+                PillColor = Color.FromArgb(165, 22, 16, 36),
+                PillHoverColor = Color.FromArgb(220, 60, 24, 70),
+                PillBorderColor = Color.FromArgb(140, 255, 60, 120),
+                TextColor = Color.FromArgb(230, 225, 245)
+            };
+            _btnYtmSync.Click += (s, e) => OpenYtmConnectDialog();
+
+            _btnEq = new Controls.TranslucentPillButton
+            {
+                Text = "EQ",
+                Size = new Size(32, 24),
+                Font = new Font("Segoe UI", 7.8f, FontStyle.Bold),
+                PillColor = Color.FromArgb(140, 14, 10, 26),
+                PillHoverColor = Color.FromArgb(210, 50, 24, 72)
+            };
+            _btnEq.Click += (s, e) => OpenAudioEffectsDialog();
+
+            _btnYtmRadio = new Controls.TranslucentPillButton
+            {
+                Text = "Mix",
+                Size = new Size(34, 24),
+                Font = new Font("Segoe UI", 7.8f, FontStyle.Bold),
+                PillColor = Color.FromArgb(140, 14, 10, 26),
+                PillHoverColor = Color.FromArgb(210, 50, 24, 72)
+            };
+            _btnYtmRadio.Click += async (s, e) =>
+            {
+                string vid = _audioPlayer?.CurrentVideoId;
+                if (string.IsNullOrEmpty(vid))
+                {
+                    _audioPlayer?.RaiseStatus("Hãy phát 1 bài hát trước để tạo YouTube Music Radio.");
+                    return;
+                }
+                await _audioPlayer.StartYtmRadioAsync(vid);
+            };
+
+            _btnMiniPlayer = new Controls.TranslucentPillButton
+            {
+                Text = "❐",
+                Size = new Size(26, 24),
+                Font = new Font("Segoe UI Symbol", 8.2f, FontStyle.Bold),
+                PillColor = Color.FromArgb(140, 14, 10, 26),
+                PillHoverColor = Color.FromArgb(210, 50, 24, 72)
+            };
+            _btnMiniPlayer.Click += (s, e) => RestoreOrToggleMiniPlayer();
+
+            FormClosed += (s, e) =>
+            {
+                try { _miniPlayer?.Close(); } catch { }
+            };
+        }
+
+        private void UpdateYtmSyncButtonAppearance(YtmStatus st)
+        {
+            if (_btnYtmSync == null || IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(() => UpdateYtmSyncButtonAppearance(st))); } catch { }
+                return;
+            }
+            bool conn = st != null && st.isConnected;
+            _btnYtmSync.Text = conn ? "● YTM" : "YTM";
+            _btnYtmSync.TextColor = conn ? Color.FromArgb(110, 245, 165) : Color.FromArgb(225, 220, 240);
+            _btnYtmSync.PillBorderColor = conn ? Color.FromArgb(170, 80, 230, 140) : Color.FromArgb(120, 255, 60, 120);
+            _btnYtmSync.Invalidate();
+        }
+
+        private void OpenAudioEffectsDialog()
+        {
+            using (var dlg = new AudioEffectsForm())
+            {
+                dlg.SetTheme(_currentPalette);
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void OpenYtmConnectDialog()
+        {
+            using (var dlg = new YtmConnectForm())
+            {
+                dlg.SetTheme(_currentPalette);
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void RestoreOrToggleMiniPlayer()
+        {
+            if (_miniPlayer == null || _miniPlayer.IsDisposed)
+            {
+                _miniPlayer = new MiniPlayerForm(_audioPlayer);
+                _miniPlayer.SetTheme(_currentPalette);
+                _miniPlayer.UpdateTrackInfo(marqueeTitle.Text, marqueeAuthor.Text, artworkBox.Image);
+                _miniPlayer.RestoreMainRequested += (s, e) =>
+                {
+                    RestoreFromTray();
+                    try { _miniPlayer.Hide(); } catch { }
+                };
+            }
+
+            if (_miniPlayer.Visible)
+            {
+                _miniPlayer.Hide();
+            }
+            else
+            {
+                _miniPlayer.SetTheme(_currentPalette);
+                _miniPlayer.UpdateTrackInfo(marqueeTitle.Text, marqueeAuthor.Text, artworkBox.Image);
+                _miniPlayer.Show();
+                _miniPlayer.BringToFront();
+            }
         }
 
     }}
